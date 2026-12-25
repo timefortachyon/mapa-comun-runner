@@ -228,7 +228,7 @@ def call_gemma(prompt: str, max_tokens: int, server_url: str) -> dict:
             try:
                 return extract_json(text)
             except ValueError as error:
-                preview = re.sub(r"\\s+", " ", text[:700])
+                preview = re.sub(r"\s+", " ", text[:700])
                 raise ValueError(
                     f"{error} (finish_reason={finish_reason}; output preview={preview!r})"
                 ) from error
