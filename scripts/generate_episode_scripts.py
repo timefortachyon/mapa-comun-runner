@@ -24,6 +24,7 @@ OUTPUT_FILE = ROOT / "generated-episodes.json"
 MODEL = os.environ.get("GEMMA_MODEL_NAME", "gemma-4-E2B-it")
 SERVER_URL = os.environ.get("LLAMA_SERVER_URL", "http://127.0.0.1:8080").rstrip("/")
 WORD_RE = re.compile(r"[\wÁÉÍÓÚÜÑáéíóúüñãõç]+", re.UNICODE)
+JSON_GBNF = "# Generic JSON grammar. Using the grammar field avoids Gemma 4's response_format issue.\nroot   ::= object\nvalue  ::= object | array | string | number | (\"true\" | \"false\" | \"null\") ws\n\nobject ::=\n  \"{\" ws (\n            string \":\" ws value\n    (\",\" ws string \":\" ws value)*\n  )? \"}\" ws\n\narray  ::=\n  \"[\" ws (\n            value\n    (\",\" ws value)*\n  )? \"]\" ws\n\nstring ::=\n  \"\\\"\" (\n    [^\"\\\\\\x7F\\x00-\\x1F] |\n    \"\\\\\" ([\"\\\\bfnrt] | \"u\" [0-9a-fA-F]{4})\n  )* \"\\\"\" ws\n\nnumber ::= (\"-\"? ([0-9] | [1-9] [0-9]{0,15})) (\".\" [0-9]+)? ([eE] [-+]? [0-9] [1-9]{0,15})? ws\n\nws ::= | \" \" | \"\\n\" [ \\t]{0,20}"
 
 
 def words(text: str) -> list[str]:
@@ -192,7 +193,9 @@ def call_gemma(prompt: str, max_tokens: int, server_url: str) -> dict:
         "temperature": 0.55,
         "top_p": 0.9,
         "max_tokens": max_tokens,
-        "response_format": {"type": "json_object"},
+        # Gemma 4 can exhaust max_tokens inside a reasoning channel with response_format.
+        "grammar": JSON_GBNF,
+        "chat_template_kwargs": {"enable_thinking": False},
         "stream": False,
     }
     encoded = json.dumps(body, ensure_ascii=False).encode("utf-8")
@@ -213,10 +216,22 @@ def call_gemma(prompt: str, max_tokens: int, server_url: str) -> dict:
             choices = payload.get("choices") or []
             if not choices:
                 raise RuntimeError("llama.cpp returned no completion choices.")
-            text = choices[0].get("message", {}).get("content", "")
+            message = choices[0].get("message", {})
+            text = message.get("content", "")
+            finish_reason = choices[0].get("finish_reason")
             if not text:
-                raise RuntimeError("Gemma returned an empty message.")
-            return extract_json(text)
+                reasoning = message.get("reasoning_content", "")
+                raise RuntimeError(
+                    "Gemma returned empty content "
+                    f"(finish_reason={finish_reason}, reasoning_chars={len(reasoning)})."
+                )
+            try:
+                return extract_json(text)
+            except ValueError as error:
+                preview = re.sub(r"\\s+", " ", text[:700])
+                raise ValueError(
+                    f"{error} (finish_reason={finish_reason}; output preview={preview!r})"
+                ) from error
         except urllib.error.HTTPError as error:
             detail = error.read().decode("utf-8", errors="replace")[:1000]
             last_error = RuntimeError(f"Local Gemma server HTTP {error.code}: {detail}")
@@ -320,7 +335,7 @@ def main() -> None:
 
         print(f"Drafting {slot['id']} with {MODEL} from {len(sources)} distinct publishers.", flush=True)
         prompt = prompt_for(slot, sources)
-        max_tokens = 10_000 if slot["type"] == "deep" else 3_000
+        max_tokens = 12_000 if slot["type"] == "deep" else 5_000
         result = call_gemma(prompt, max_tokens, args.server_url)
         problems = validate_script(slot, result, sources)
         used_ids = result.get("story_ids") if isinstance(result.get("story_ids"), list) else []
