@@ -1,0 +1,303 @@
+name: Draft MAPA COMÚN episodes with local Gemma
+
+on:
+  workflow_dispatch:
+    inputs:
+      publication_date:
+        description: "Publication date in Houston local time (YYYY-MM-DD). Leave blank for today."
+        required: false
+        type: string
+      gemma_size:
+        description: "E4B is the recommended first quality test; E2B is the smaller fallback."
+        required: true
+        default: e4b
+        type: choice
+        options:
+          - e2b
+          - e4b
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mapa-comun-gemma-drafts
+  cancel-in-progress: false
+
+env:
+  LLAMA_CPP_COMMIT: 0fd7adf8e96a15903f4d77e452b23c9eddfe1151
+  HF_HUB_DISABLE_TELEMETRY: "1"
+
+jobs:
+  prepare:
+    name: Build batch and warm the Gemma cache
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    if: ${{ github.event.repository.private == false }}
+    outputs:
+      gemma_size: ${{ steps.model.outputs.size }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install build and model-download dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake
+          python -m pip install --upgrade pip
+          pip install "huggingface_hub>=0.30" hf_xet
+
+      - name: Cache llama.cpp CPU build and Gemma weights
+        uses: actions/cache@v4
+        with:
+          path: |
+            .cache/llama.cpp
+            ~/.cache/huggingface/hub
+          key: ${{ runner.os }}-llama-cpp-${{ env.LLAMA_CPP_COMMIT }}-gemma4-${{ inputs.gemma_size }}-q4-v1
+
+      - name: Build pinned llama.cpp server
+        run: |
+          set -euo pipefail
+          mkdir -p .cache
+          if [ ! -d .cache/llama.cpp/.git ]; then
+            git clone https://github.com/ggml-org/llama.cpp.git .cache/llama.cpp
+          fi
+          git -C .cache/llama.cpp fetch --depth 1 origin "$LLAMA_CPP_COMMIT"
+          git -C .cache/llama.cpp checkout --detach "$LLAMA_CPP_COMMIT"
+          if [ ! -x .cache/llama.cpp/build/bin/llama-server ]; then
+            cmake -S .cache/llama.cpp -B .cache/llama.cpp/build \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DGGML_NATIVE=OFF \
+              -DGGML_OPENMP=ON \
+              -DLLAMA_BUILD_SERVER=ON
+            cmake --build .cache/llama.cpp/build --config Release --target llama-server --parallel 2
+          fi
+          .cache/llama.cpp/build/bin/llama-server --version
+
+      - name: Download the selected quantized Gemma model
+        id: model
+        env:
+          GEMMA_SIZE: ${{ inputs.gemma_size }}
+        run: |
+          python - <<'PY'
+          import os
+          from huggingface_hub import hf_hub_download
+
+          size = os.environ["GEMMA_SIZE"].lower()
+          models = {
+              "e2b": ("ggml-org/gemma-4-E2B-it-GGUF", "gemma-4-E2B-it-Q4_0.gguf"),
+              "e4b": ("ggml-org/gemma-4-E4B-it-GGUF", "gemma-4-E4B-it-Q4_0.gguf"),
+          }
+          if size not in models:
+              raise SystemExit(f"Unsupported Gemma size: {size}")
+          repo, filename = models[size]
+          path = hf_hub_download(repo_id=repo, filename=filename)
+          print(f"Downloaded {repo}/{filename}")
+          print(f"Model file: {path}")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"size={size}\n")
+          PY
+
+      - name: Build the Houston-local batch manifest
+        env:
+          PUBLICATION_DATE: ${{ inputs.publication_date }}
+        run: |
+          if [ -n "$PUBLICATION_DATE" ]; then
+            python scripts/build_episode_batch.py --date "$PUBLICATION_DATE"
+          else
+            python scripts/build_episode_batch.py
+          fi
+
+      - name: Save the batch manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: mapa-comun-batch-manifest
+          path: episode-batch.json
+          if-no-files-found: error
+          retention-days: 3
+
+  generate:
+    name: Generate ${{ matrix.country }} scripts
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        country: [MX, CO, AR, BR, CL, PE]
+    env:
+      GEMMA_SIZE: ${{ needs.prepare.outputs.gemma_size }}
+      COUNTRY_CODE: ${{ matrix.country }}
+      LLAMA_SERVER_URL: http://127.0.0.1:8080
+      GEMMA_MODEL_NAME: gemma-4-${{ needs.prepare.outputs.gemma_size }}-it
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install country research and model client dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install "trafilatura==2.3.1" googlenewsdecoder "huggingface_hub>=0.30" hf_xet
+
+      - name: Restore the warmed Gemma and llama.cpp cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            .cache/llama.cpp
+            ~/.cache/huggingface/hub
+          key: ${{ runner.os }}-llama-cpp-${{ env.LLAMA_CPP_COMMIT }}-gemma4-${{ inputs.gemma_size }}-q4-v1
+
+      - name: Download the schedule manifest
+        uses: actions/download-artifact@v4
+        with:
+          name: mapa-comun-batch-manifest
+          path: .
+
+      - name: Resolve the cached model file
+        id: model
+        env:
+          GEMMA_SIZE: ${{ env.GEMMA_SIZE }}
+        run: |
+          python - <<'PY'
+          import os
+          from huggingface_hub import hf_hub_download
+          size = os.environ["GEMMA_SIZE"].lower()
+          models = {
+              "e2b": ("ggml-org/gemma-4-E2B-it-GGUF", "gemma-4-E2B-it-Q4_0.gguf"),
+              "e4b": ("ggml-org/gemma-4-E4B-it-GGUF", "gemma-4-E4B-it-Q4_0.gguf"),
+          }
+          repo, filename = models[size]
+          path = hf_hub_download(repo_id=repo, filename=filename, local_files_only=True)
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"path={path}\n")
+          print(f"Using cached {repo}/{filename}")
+          PY
+
+      - name: Collect RSS research for this country only
+        run: |
+          python scripts/fetch_country_research.py \
+            --country "$COUNTRY_CODE" \
+            --output country-news.json
+
+      - name: Extract publisher reporting for this country only
+        run: |
+          python scripts/enrich_country_research.py \
+            --country "$COUNTRY_CODE" \
+            --input country-news.json \
+            --output country-podcast-research.json
+
+      - name: Start one temporary local Gemma server
+        env:
+          MODEL_PATH: ${{ steps.model.outputs.path }}
+        run: |
+          set -euo pipefail
+          test -x .cache/llama.cpp/build/bin/llama-server
+          threads="$(nproc)"
+          .cache/llama.cpp/build/bin/llama-server \
+            --model "$MODEL_PATH" \
+            --host 127.0.0.1 \
+            --port 8080 \
+            --ctx-size 24576 \
+            --threads "$threads" \
+            --threads-batch "$threads" \
+            --n-gpu-layers 0 \
+            > /tmp/llama-server.log 2>&1 &
+          echo $! > /tmp/llama-server.pid
+          ready=false
+          for attempt in $(seq 1 180); do
+            if curl --fail --silent http://127.0.0.1:8080/health >/dev/null; then
+              ready=true
+              break
+            fi
+            sleep 2
+          done
+          if [ "$ready" != "true" ]; then
+            cat /tmp/llama-server.log
+            exit 1
+          fi
+          echo "Gemma server ready on $(nproc) CPU thread(s)."
+
+      - name: Generate and validate this country's scripts
+        run: |
+          mkdir -p country-output
+          python scripts/generate_episode_scripts.py \
+            --country "$COUNTRY_CODE" \
+            --batch episode-batch.json \
+            --research country-podcast-research.json \
+            --output "country-output/episodes-$COUNTRY_CODE.json"
+
+      - name: Show Gemma server log on failure
+        if: failure()
+        run: |
+          if [ -f /tmp/llama-server.log ]; then
+            tail -200 /tmp/llama-server.log
+          fi
+
+      - name: Stop the temporary Gemma server
+        if: always()
+        run: |
+          if [ -f /tmp/llama-server.pid ]; then
+            kill "$(cat /tmp/llama-server.pid)" 2>/dev/null || true
+          fi
+
+      - name: Upload sanitized country draft output
+        uses: actions/upload-artifact@v4
+        with:
+          name: country-drafts-${{ matrix.country }}
+          path: country-output/episodes-${{ matrix.country }}.json
+          if-no-files-found: error
+          retention-days: 3
+
+  assemble:
+    name: Verify the balanced six-country draft batch
+    needs: [prepare, generate]
+    if: ${{ always() && needs.prepare.result == 'success' && needs.generate.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Download the planned episode slots
+        uses: actions/download-artifact@v4
+        with:
+          name: mapa-comun-batch-manifest
+          path: .
+
+      - name: Download six country-only script outputs
+        uses: actions/download-artifact@v4
+        with:
+          pattern: country-drafts-*
+          path: country-drafts
+          merge-multiple: true
+
+      - name: Merge and validate the complete schedule
+        run: |
+          python scripts/merge_country_drafts.py \
+            --input-dir country-drafts \
+            --output generated-episodes.json
+          python scripts/validate_episode_batch.py \
+            --batch episode-batch.json \
+            --input generated-episodes.json
+
+      - name: Save script drafts and source links for review
+        uses: actions/upload-artifact@v4
+        with:
+          name: mapa-comun-gemma-drafts
+          path: |
+            episode-batch.json
+            generated-episodes.json
+          if-no-files-found: error
+          retention-days: 7
