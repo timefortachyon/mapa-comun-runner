@@ -1,0 +1,389 @@
+#!/usr/bin/env python3
+"""Generate country-scoped MAPA COMÚN scripts using a local Gemma server.
+
+No hosted inference API or API key is used. The caller starts llama.cpp locally.
+This creates drafts only; publication is a separate, explicit workflow step.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+BATCH_FILE = ROOT / "episode-batch.json"
+RESEARCH_FILE = ROOT / "country-podcast-research.json"
+OUTPUT_FILE = ROOT / "generated-episodes.json"
+MODEL = os.environ.get("GEMMA_MODEL_NAME", "gemma-4-E2B-it")
+SERVER_URL = os.environ.get("LLAMA_SERVER_URL", "http://127.0.0.1:8080").rstrip("/")
+WORD_RE = re.compile(r"[\wÁÉÍÓÚÜÑáéíóúüñãõç]+", re.UNICODE)
+
+
+def words(text: str) -> list[str]:
+    return WORD_RE.findall(text or "")
+
+
+def extract_json(text: str) -> dict:
+    text = (text or "").strip()
+    text = re.sub(r"^\s*```(?:json)?\s*", "", text, flags=re.I)
+    text = re.sub(r"\s*```\s*$", "", text)
+    start, end = text.find("{"), text.rfind("}")
+    if start < 0 or end <= start:
+        raise ValueError("The model response did not contain a JSON object.")
+    value = json.loads(text[start:end + 1])
+    if not isinstance(value, dict):
+        raise ValueError("The model response is not a JSON object.")
+    return value
+
+
+def get_research_items(research: dict, country_code: str, max_items: int) -> list[dict]:
+    items = [
+        item for item in research.get("items", [])
+        if item.get("countryCode") == country_code and item.get("articleText")
+    ]
+    items.sort(key=lambda item: item.get("published") or "", reverse=True)
+    # Keep distinct publishers. The enrichment process already de-duplicates domains,
+    # but retain a second defensive check here.
+    chosen, domains = [], set()
+    for item in items:
+        from urllib.parse import urlparse
+        domain = (urlparse(item.get("url", "")).hostname or "").lower().removeprefix("www.")
+        if not domain or domain in domains:
+            continue
+        domains.add(domain)
+        chosen.append(item)
+        if len(chosen) >= max_items:
+            break
+    return chosen
+
+
+def prompt_for(slot: dict, sources: list[dict]) -> str:
+    is_deep = slot["type"] == "deep"
+    min_words, max_words = (3900, 5200) if is_deep else (850, 1200)
+    evidence = []
+    for index, item in enumerate(sources, start=1):
+        evidence.append({
+            "source_id": f"S{index}",
+            "publisher": item.get("source") or "Editor no identificado",
+            "title": item.get("title"),
+            "published_at": item.get("published"),
+            "source_url": item.get("url"),
+            "source_language": item.get("language") or slot["researchLanguage"],
+            "article_text": (item.get("articleText") or "")[:4200],
+        })
+    format_instructions = (
+        "Escribe un episodio A Fondo de 30 a 40 minutos. Tiene una pregunta central, "
+        "un relato claro, contexto histórico o institucional pertinente, cronología, "
+        "personas e instituciones implicadas, pruebas, perspectivas contrapuestas y "
+        "preguntas abiertas. No conviertas la duración en relleno."
+        if is_deep else
+        "Escribe un Resumen de 6 a 8 minutos. Escoge tres o cuatro novedades distintas, "
+        "ordénalas por importancia y explica qué cambió y por qué importa. No leas "
+        "una lista de titulares."
+    )
+    country_note = (
+        "La investigación de Brasil está en portugués. El episodio final debe estar "
+        "en español natural; conserva nombres propios, cargos e instituciones brasileñas "
+        "y explica términos locales sin traducir nombres oficiales de forma confusa."
+        if slot["countryCode"] == "BR" else
+        "Usa español natural y vocabulario preciso para el país cubierto. No mezcles "
+        "instituciones ni realidades de otros países."
+    )
+    return f"""
+Eres editor y guionista de un podcast periodístico en español llamado MAPA COMÚN.
+Escribe una conversación original de dos presentadores, Marina y Diego, para el país
+{slot['countryName']} ({slot['countryCode']}) y la fecha {slot['date']}.
+
+OBJETIVO EDITORIAL
+{format_instructions}
+{country_note}
+
+TONO Y CONVERSACIÓN
+- Debe sonar como dos personas bien informadas que conversan con naturalidad, no como
+  un lector de noticias ni como dos resúmenes pegados.
+- Cada turno debe reaccionar al anterior: una pregunta auténtica, una aclaración, un
+  contraargumento, una conexión o una conclusión. Varía quién conduce cada tema.
+- Utiliza frases de longitud variada, lenguaje oral claro, ritmo y transiciones breves.
+- Marina puede abrir una duda o señalar una consecuencia cotidiana; Diego puede aportar
+  contexto o cuestionar una conclusión, pero no repitas esos papeles mecánicamente.
+- No inventes experiencias personales, emociones, entrevistas, testimonios, reacciones
+  de ciudadanos ni conversaciones que no existan en las fuentes.
+- No uses muletillas de IA ni frases de relleno como “es importante señalar”, “como ya
+  dijimos”, “vamos a hablar de”, “en este sentido” o recapitulaciones repetidas.
+- No leas titulares uno tras otro. No menciones URLs en voz alta. No hagas que los
+  presentadores repitan el nombre del programa en cada sección.
+- No cites párrafos enteros. Parafrasea y atribuye con tus propias palabras. Las citas
+  directas deben ser excepcionales y nunca superar 20 palabras.
+- No afirmes que leíste documentos que no están en la evidencia. No rellenes huecos.
+
+INTEGRIDAD Y ATRIBUCIÓN
+- Toda afirmación factual específica debe poder apoyarse en una de las fuentes S1...Sn.
+- Distingue hechos, declaraciones, acusaciones, análisis y predicciones.
+- Si dos fuentes discrepan, explica la discrepancia y no elijas una sin justificación.
+- No inventes cifras, fechas, nombres, causas ni consecuencias.
+- Si la evidencia es insuficiente para una historia, omítela o explica con precisión qué
+  no se ha podido confirmar. Si la investigación no alcanza para el episodio entero,
+  devuelve editorial_status="hold" en vez de improvisar.
+- No conviertas un artículo en un guion que siga su estructura párrafo por párrafo.
+
+DEVUELVE ÚNICAMENTE JSON VÁLIDO con estas claves:
+{{
+  "title": "Título específico, no genérico",
+  "description": "Descripción original de 1 a 2 frases",
+  "editorial_status": "ready" o "hold",
+  "hold_reason": "",
+  "script": "Intervenciones separadas por líneas Marina: y Diego:",
+  "story_ids": ["S1", "S2"],
+  "editorial_notes": ["Nota breve sobre incertidumbre o verificación pendiente"]
+}}
+
+REQUISITOS DE LONGITUD
+- El guion debe tener entre {min_words} y {max_words} palabras.
+- Alterna a Marina y Diego con naturalidad. No permitas más de dos turnos seguidos
+  del mismo presentador.
+- Cada intervención debe aportar algo nuevo; no repitas la misma conclusión con otras
+  palabras.
+- El final debe dejar una idea concreta y una pregunta abierta, no una despedida larga.
+
+EVIDENCIA DISPONIBLE (no es una licencia para suponer datos):
+{json.dumps(evidence, ensure_ascii=False)}
+""".strip()
+
+
+
+
+def repair_prompt(slot: dict, original_prompt: str, draft: dict, problems: list[str]) -> str:
+    return (
+        original_prompt
+        + "\n\nREVISIÓN OBLIGATORIA DEL BORRADOR\n"
+        + "El borrador anterior no pasó estos controles: "
+        + json.dumps(problems, ensure_ascii=False)
+        + "\nReescribe el JSON completo. Mantén los hechos dentro de la evidencia, "
+        + "corrige la estructura y la longitud, elimina repeticiones y haz que cada "
+        + "presentador responda al otro con naturalidad. No añadas historias, datos "
+        + "ni fuentes nuevas. Si la evidencia sigue siendo insuficiente, devuelve "
+        + "editorial_status=hold. Borrador a revisar:\n"
+        + json.dumps(draft, ensure_ascii=False)
+    )
+
+
+def call_gemma(prompt: str, max_tokens: int, server_url: str) -> dict:
+    """Call the local llama.cpp OpenAI-compatible endpoint."""
+    url = server_url.rstrip("/") + "/v1/chat/completions"
+    body = {
+        "model": MODEL,
+        "messages": [
+            {
+                "role": "system",
+                "content": (
+                    "Eres un editor periodístico cuidadoso. Sigue las instrucciones "
+                    "del usuario, devuelve JSON válido y no inventes datos."
+                ),
+            },
+            {"role": "user", "content": prompt},
+        ],
+        "temperature": 0.55,
+        "top_p": 0.9,
+        "max_tokens": max_tokens,
+        "response_format": {"type": "json_object"},
+        "stream": False,
+    }
+    encoded = json.dumps(body, ensure_ascii=False).encode("utf-8")
+    last_error = None
+    for attempt in range(5):
+        request = urllib.request.Request(
+            url,
+            data=encoded,
+            headers={
+                "Content-Type": "application/json",
+                "User-Agent": "MapaComunGemmaPipeline/1.0",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=900) as response:
+                payload = json.loads(response.read().decode("utf-8"))
+            choices = payload.get("choices") or []
+            if not choices:
+                raise RuntimeError("llama.cpp returned no completion choices.")
+            text = choices[0].get("message", {}).get("content", "")
+            if not text:
+                raise RuntimeError("Gemma returned an empty message.")
+            return extract_json(text)
+        except urllib.error.HTTPError as error:
+            detail = error.read().decode("utf-8", errors="replace")[:1000]
+            last_error = RuntimeError(f"Local Gemma server HTTP {error.code}: {detail}")
+            if error.code not in (408, 429, 500, 502, 503, 504):
+                raise last_error
+        except (TimeoutError, OSError, json.JSONDecodeError, RuntimeError) as error:
+            last_error = error
+        if attempt < 4:
+            delay = min(60, 4 * (2 ** attempt))
+            print(f"Temporary local model error; retrying in {delay}s: {last_error}", flush=True)
+            time.sleep(delay)
+    raise RuntimeError(f"Gemma generation failed after retries: {last_error}")
+
+
+def validate_script(slot: dict, result: dict, sources: list[dict]) -> list[str]:
+    problems = []
+    script = str(result.get("script") or "").strip()
+    token_count = len(words(script))
+    min_words, max_words = (3900, 5200) if slot["type"] == "deep" else (850, 1200)
+    if not result.get("title") or len(str(result["title"])) > 110:
+        problems.append("Título ausente o demasiado largo.")
+    if not result.get("description"):
+        problems.append("Descripción ausente.")
+    if result.get("editorial_status") != "ready":
+        problems.append("El modelo indicó que la edición debe retenerse.")
+    if not min_words <= token_count <= max_words:
+        problems.append(f"Longitud fuera de objetivo: {token_count} palabras; se requieren {min_words}-{max_words}.")
+    lines = [line.strip() for line in script.splitlines() if line.strip()]
+    speakers = []
+    for line in lines:
+        match = re.match(r"^(Marina|Diego)\s*:\s*(.+)$", line, re.I)
+        if not match:
+            problems.append("Hay líneas que no son intervenciones de Marina o Diego.")
+            continue
+        speakers.append(match.group(1).title())
+    if len(speakers) < 18:
+        problems.append(f"Diálogo demasiado escaso: {len(speakers)} turnos.")
+    if len(set(speakers)) != 2:
+        problems.append("El guion debe contener a ambos presentadores.")
+    streak = 1
+    for previous, current in zip(speakers, speakers[1:]):
+        streak = streak + 1 if current == previous else 1
+        if streak > 2:
+            problems.append("Hay más de dos turnos seguidos del mismo presentador.")
+            break
+    # Catch exact repeated long phrases that often make generated audio sound circular.
+    normalized = re.sub(r"[^a-záéíóúüñ0-9 ]", " ", script.lower())
+    tokens = normalized.split()
+    grams = {}
+    for index in range(max(0, len(tokens) - 7)):
+        gram = " ".join(tokens[index:index + 8])
+        grams[gram] = grams.get(gram, 0) + 1
+    repeated = [gram for gram, count in grams.items() if count >= 3]
+    if repeated:
+        problems.append("Se detectaron frases exactas repetidas tres veces o más.")
+    # Long verbatim quotations should not be used as article substitutes.
+    quoted = re.findall(r"[“\"]([^”\"]+)[”\"]", script)
+    if any(len(words(quote)) > 20 for quote in quoted):
+        problems.append("Hay una cita directa superior a 20 palabras.")
+    valid_urls = {item.get("url") for item in sources}
+    used = result.get("story_ids")
+    if not isinstance(used, list) or not used:
+        problems.append("Falta la lista de historias utilizadas.")
+    elif any(str(value) not in {f"S{i}" for i in range(1, len(sources) + 1)} for value in used):
+        problems.append("El guion menciona IDs de fuente inexistentes.")
+    return problems
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Generate episode scripts using a local Gemma server.")
+    parser.add_argument("--batch", type=Path, default=BATCH_FILE)
+    parser.add_argument("--research", type=Path, default=RESEARCH_FILE)
+    parser.add_argument("--output", type=Path, default=OUTPUT_FILE)
+    parser.add_argument("--country", help="Generate only one country, e.g. MX.")
+    parser.add_argument("--server-url", default=SERVER_URL)
+    args = parser.parse_args()
+
+    if args.country:
+        country_filter = args.country.upper()
+    else:
+        country_filter = None
+    batch = json.loads(args.batch.read_text(encoding="utf-8"))
+    research = json.loads(args.research.read_text(encoding="utf-8"))
+    slots = [
+        slot for slot in batch.get("slots", [])
+        if country_filter is None or slot.get("countryCode") == country_filter
+    ]
+    if not slots:
+        raise SystemExit(f"No planned episode slots found for country {country_filter or 'all countries'}.")
+
+    generated = []
+    failures = []
+
+    for slot in slots:
+        code = slot["countryCode"]
+        sources = get_research_items(research, code, slot["maxSources"])
+        minimum = slot["minSources"]
+        if len(sources) < minimum:
+            failures.append(f"{slot['id']}: only {len(sources)} full-text sources; needs {minimum}.")
+            continue
+
+        print(f"Drafting {slot['id']} with {MODEL} from {len(sources)} distinct publishers.", flush=True)
+        prompt = prompt_for(slot, sources)
+        max_tokens = 10_000 if slot["type"] == "deep" else 3_000
+        result = call_gemma(prompt, max_tokens, args.server_url)
+        problems = validate_script(slot, result, sources)
+        used_ids = result.get("story_ids") if isinstance(result.get("story_ids"), list) else []
+        if len(set(used_ids)) < slot["minSources"]:
+            problems.append(f"Se requieren al menos {slot['minSources']} fuentes identificadas en story_ids.")
+        if problems:
+            print(f"Attempting one constrained editorial rewrite for {slot['id']}: {' '.join(problems)}", flush=True)
+            result = call_gemma(repair_prompt(slot, prompt, result, problems), max_tokens, args.server_url)
+            problems = validate_script(slot, result, sources)
+            used_ids = result.get("story_ids") if isinstance(result.get("story_ids"), list) else []
+            if len(set(used_ids)) < slot["minSources"]:
+                problems.append(f"Se requieren al menos {slot['minSources']} fuentes identificadas en story_ids.")
+        if problems:
+            failures.append(f"{slot['id']}: " + " ".join(problems))
+            continue
+
+        source_ids = result.get("story_ids", [])
+        selected = [
+            {
+                "title": item.get("title"),
+                "source": item.get("source"),
+                "url": item.get("url"),
+                "published": item.get("published"),
+                "language": item.get("language"),
+            }
+            for index, item in enumerate(sources, start=1)
+            if f"S{index}" in source_ids
+        ]
+        episode = {
+            "id": slot["id"],
+            "countryCode": code,
+            "countryName": slot["countryName"],
+            "type": slot["type"],
+            "date": slot["date"],
+            "title": result["title"].strip(),
+            "description": result["description"].strip(),
+            "scriptLanguage": slot["scriptLanguage"],
+            "researchLanguage": slot["researchLanguage"],
+            "script": result["script"].strip(),
+            "sources": selected,
+            "editorialNotes": result.get("editorial_notes", []),
+            "generatedAt": datetime.now(timezone.utc).isoformat(),
+            "model": MODEL,
+            "editorialStatus": "draft_passed_automated_checks",
+        }
+        generated.append(episode)
+        print(f"Passed automated dialogue checks: {slot['id']} ({len(words(episode['script']))} words).")
+
+    if failures:
+        print("Country batch held; no incomplete episode set will be saved:", file=sys.stderr)
+        for failure in failures:
+            print(" - " + failure, file=sys.stderr)
+        raise SystemExit(1)
+    if len(generated) != len(slots):
+        raise SystemExit(f"Generated {len(generated)} episodes for {len(slots)} slots.")
+
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.output.write_text(
+        json.dumps({"generatedAt": datetime.now(timezone.utc).isoformat(), "episodes": generated}, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    print(f"Generated {len(generated)} draft episode(s) for {country_filter or 'all countries'}.")
+
+
+if __name__ == "__main__":
+    main()
