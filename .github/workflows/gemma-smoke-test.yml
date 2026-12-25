@@ -1,0 +1,220 @@
+name: Test Gemma on one MAPA COMÚN country
+
+on:
+  workflow_dispatch:
+    inputs:
+      country:
+        description: "Country for the first end-to-end test"
+        required: true
+        default: MX
+        type: choice
+        options: [MX, CO, AR, BR, CL, PE]
+      gemma_size:
+        description: "Start with the smaller model to verify the full pipeline"
+        required: true
+        default: e2b
+        type: choice
+        options: [e2b, e4b]
+      publication_date:
+        description: "Optional episode date in Houston time (YYYY-MM-DD)"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mapa-comun-gemma-smoke
+  cancel-in-progress: false
+
+env:
+  LLAMA_CPP_COMMIT: 0fd7adf8e96a15903f4d77e452b23c9eddfe1151
+  HF_HUB_DISABLE_TELEMETRY: "1"
+
+jobs:
+  smoke-test:
+    name: Generate one ${{ inputs.country }} Resumen with Gemma
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    if: ${{ github.event.repository.private == false }}
+    env:
+      COUNTRY_CODE: ${{ inputs.country }}
+      GEMMA_SIZE: ${{ inputs.gemma_size }}
+      GEMMA_MODEL_NAME: gemma-4-${{ inputs.gemma_size }}-it
+      LLAMA_SERVER_URL: http://127.0.0.1:8080
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install build and research dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake
+          python -m pip install --upgrade pip
+          pip install "trafilatura==2.3.1" googlenewsdecoder "huggingface_hub>=0.30" hf_xet
+
+      - name: Restore or build the CPU llama.cpp server and Gemma cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            .cache/llama.cpp
+            ~/.cache/huggingface/hub
+          key: ${{ runner.os }}-llama-cpp-${{ env.LLAMA_CPP_COMMIT }}-gemma4-${{ inputs.gemma_size }}-q4-v1
+
+      - name: Build the pinned llama.cpp server if it is not cached
+        run: |
+          set -euo pipefail
+          mkdir -p .cache
+          if [ ! -d .cache/llama.cpp/.git ]; then
+            git clone https://github.com/ggml-org/llama.cpp.git .cache/llama.cpp
+          fi
+          git -C .cache/llama.cpp fetch --depth 1 origin "$LLAMA_CPP_COMMIT"
+          git -C .cache/llama.cpp checkout --detach "$LLAMA_CPP_COMMIT"
+          if [ ! -x .cache/llama.cpp/build/bin/llama-server ]; then
+            cmake -S .cache/llama.cpp -B .cache/llama.cpp/build \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DGGML_NATIVE=OFF \
+              -DGGML_OPENMP=ON \
+              -DLLAMA_BUILD_SERVER=ON
+            cmake --build .cache/llama.cpp/build --config Release --target llama-server --parallel 2
+          fi
+          .cache/llama.cpp/build/bin/llama-server --version
+
+      - name: Download the selected quantized Gemma model
+        run: |
+          python - <<'PY'
+          import os
+          from huggingface_hub import hf_hub_download
+
+          size = os.environ["GEMMA_SIZE"].lower()
+          models = {
+              "e2b": ("ggml-org/gemma-4-E2B-it-GGUF", "gemma-4-E2B-it-Q4_0.gguf"),
+              "e4b": ("ggml-org/gemma-4-E4B-it-GGUF", "gemma-4-E4B-it-Q4_0.gguf"),
+          }
+          if size not in models:
+              raise SystemExit(f"Unsupported Gemma size: {size}")
+          repo, filename = models[size]
+          path = hf_hub_download(repo_id=repo, filename=filename)
+          print(f"Downloaded {repo}/{filename}")
+          print(f"Model file: {path}")
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
+              env.write(f"MODEL_PATH={path}\n")
+          PY
+
+      - name: Build the Houston-local episode manifest
+        env:
+          PUBLICATION_DATE: ${{ inputs.publication_date }}
+        run: |
+          if [ -n "$PUBLICATION_DATE" ]; then
+            python scripts/build_episode_batch.py --date "$PUBLICATION_DATE"
+          else
+            python scripts/build_episode_batch.py
+          fi
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          path = Path("episode-batch.json")
+          batch = json.loads(path.read_text(encoding="utf-8"))
+          country = os.environ["COUNTRY_CODE"]
+          slots = [
+              slot for slot in batch["slots"]
+              if slot["countryCode"] == country and slot["type"] == "brief"
+          ]
+          if len(slots) != 1:
+              raise SystemExit(f"Expected one Resumen slot for {country}; found {len(slots)}")
+          batch["slots"] = slots
+          batch["countryCount"] = 1
+          batch["expectedEpisodeCount"] = 1
+          batch["formats"] = ["brief"]
+          path.write_text(json.dumps(batch, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+          print(f"Smoke test: {slots[0]['id']} · {slots[0]['countryName']} · Resumen")
+          PY
+
+      - name: Collect RSS research for this country only
+        run: |
+          python scripts/fetch_country_research.py \
+            --country "$COUNTRY_CODE" \
+            --output country-news.json
+
+      - name: Extract publisher reporting for this country only
+        run: |
+          python scripts/enrich_country_research.py \
+            --country "$COUNTRY_CODE" \
+            --input country-news.json \
+            --output country-podcast-research.json
+
+      - name: Start the temporary local Gemma server
+        run: |
+          set -euo pipefail
+          test -x .cache/llama.cpp/build/bin/llama-server
+          threads="$(nproc)"
+          .cache/llama.cpp/build/bin/llama-server \
+            --model "$MODEL_PATH" \
+            --host 127.0.0.1 \
+            --port 8080 \
+            --ctx-size 16384 \
+            --threads "$threads" \
+            --threads-batch "$threads" \
+            --n-gpu-layers 0 \
+            > /tmp/llama-server.log 2>&1 &
+          echo $! > /tmp/llama-server.pid
+          ready=false
+          for attempt in $(seq 1 180); do
+            if curl --fail --silent http://127.0.0.1:8080/health >/dev/null; then
+              ready=true
+              break
+            fi
+            sleep 2
+          done
+          if [ "$ready" != "true" ]; then
+            cat /tmp/llama-server.log
+            exit 1
+          fi
+          echo "Gemma server ready on $(nproc) CPU thread(s)."
+
+      - name: Generate the single-country Resumen draft
+        run: |
+          mkdir -p country-output
+          python scripts/generate_episode_scripts.py \
+            --country "$COUNTRY_CODE" \
+            --batch episode-batch.json \
+            --research country-podcast-research.json \
+            --output "country-output/episodes-$COUNTRY_CODE.json"
+
+      - name: Validate the single episode against its manifest
+        run: |
+          python scripts/validate_episode_batch.py \
+            --batch episode-batch.json \
+            --input "country-output/episodes-$COUNTRY_CODE.json"
+
+      - name: Show Gemma server log on failure
+        if: failure()
+        run: |
+          if [ -f /tmp/llama-server.log ]; then
+            tail -200 /tmp/llama-server.log
+          fi
+
+      - name: Stop the temporary Gemma server
+        if: always()
+        run: |
+          if [ -f /tmp/llama-server.pid ]; then
+            kill "$(cat /tmp/llama-server.pid)" 2>/dev/null || true
+          fi
+
+      - name: Save the smoke-test draft for review
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mapa-comun-gemma-smoke-${{ inputs.country }}
+          path: |
+            episode-batch.json
+            country-output/episodes-${{ inputs.country }}.json
+          if-no-files-found: error
+          retention-days: 7
