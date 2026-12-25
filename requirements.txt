@@ -1,0 +1,4 @@
+trafilatura==2.3.1
+googlenewsdecoder
+huggingface_hub>=0.30
+hf_xet
