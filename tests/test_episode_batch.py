@@ -8,6 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 from build_episode_batch import make_batch
+from generate_episode_scripts import validate_script
 
 
 class EpisodeBatchTests(unittest.TestCase):
@@ -41,6 +42,46 @@ class EpisodeBatchTests(unittest.TestCase):
         brazil = next(slot for slot in batch["slots"] if slot["countryCode"] == "BR")
         self.assertEqual(brazil["researchLanguage"], "pt-BR")
         self.assertEqual(brazil["scriptLanguage"], "es")
+
+
+class DialogueValidationTests(unittest.TestCase):
+    @staticmethod
+    def make_script(turns: int, body_words: int) -> str:
+        tokens = [f"term{index:04d}" for index in range(body_words)]
+        chunks = [tokens[index::turns] for index in range(turns)]
+        return "\\n".join(
+            f"{'Marina' if index % 2 == 0 else 'Diego'}: " + " ".join(chunk)
+            for index, chunk in enumerate(chunks)
+        )
+
+    @staticmethod
+    def result(turns: int, body_words: int) -> dict:
+        return {
+            "title": "Prueba editorial",
+            "description": "Descripción de prueba.",
+            "editorial_status": "ready",
+            "script": DialogueValidationTests.make_script(turns, body_words),
+            "story_ids": ["S1", "S2", "S3"],
+        }
+
+    @staticmethod
+    def sources() -> list[dict]:
+        return [{"url": f"https://publisher{index}.example"} for index in range(1, 4)]
+
+    def test_six_to_eight_minute_script_with_sixteen_turns_passes(self):
+        slot = {"type": "brief"}
+        problems = validate_script(slot, self.result(16, 850), self.sources())
+        self.assertEqual(problems, [])
+
+    def test_brief_script_with_thirteen_turns_is_held(self):
+        slot = {"type": "brief"}
+        problems = validate_script(slot, self.result(13, 850), self.sources())
+        self.assertTrue(any("se requieren al menos 14" in problem for problem in problems))
+
+    def test_deep_script_requires_twenty_four_turns(self):
+        slot = {"type": "deep"}
+        problems = validate_script(slot, self.result(23, 3900), self.sources())
+        self.assertTrue(any("se requieren al menos 24" in problem for problem in problems))
 
 
 if __name__ == "__main__":
