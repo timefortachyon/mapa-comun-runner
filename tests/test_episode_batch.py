@@ -49,7 +49,7 @@ class DialogueValidationTests(unittest.TestCase):
     def make_script(turns: int, body_words: int) -> str:
         tokens = [f"term{index:04d}" for index in range(body_words)]
         chunks = [tokens[index::turns] for index in range(turns)]
-        return "\\n".join(
+        return "\n".join(
             f"{'Marina' if index % 2 == 0 else 'Diego'}: " + " ".join(chunk)
             for index, chunk in enumerate(chunks)
         )
