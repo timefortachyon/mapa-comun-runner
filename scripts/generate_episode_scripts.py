@@ -83,11 +83,13 @@ def prompt_for(slot: dict, sources: list[dict]) -> str:
         "Escribe un episodio A Fondo de 30 a 40 minutos. Tiene una pregunta central, "
         "un relato claro, contexto histórico o institucional pertinente, cronología, "
         "personas e instituciones implicadas, pruebas, perspectivas contrapuestas y "
-        "preguntas abiertas. No conviertas la duración en relleno."
+        "preguntas abiertas. No conviertas la duración en relleno. Construye al menos " +
+        "24 turnos de diálogo útiles, sin alargar el guion con relleno."
         if is_deep else
         "Escribe un Resumen de 6 a 8 minutos. Escoge tres o cuatro novedades distintas, "
         "ordénalas por importancia y explica qué cambió y por qué importa. No leas "
-        "una lista de titulares."
+        "una lista de titulares. Construye al menos 14 turnos de diálogo útiles, " +
+        "sin alargar el guion con relleno."
     )
     country_note = (
         "La investigación de Brasil está en portugués. El episodio final debe estar "
@@ -267,8 +269,11 @@ def validate_script(slot: dict, result: dict, sources: list[dict]) -> list[str]:
             problems.append("Hay líneas que no son intervenciones de Marina o Diego.")
             continue
         speakers.append(match.group(1).title())
-    if len(speakers) < 18:
-        problems.append(f"Diálogo demasiado escaso: {len(speakers)} turnos.")
+    minimum_turns = 24 if slot["type"] == "deep" else 14
+    if len(speakers) < minimum_turns:
+        problems.append(
+            f"Diálogo demasiado escaso: {len(speakers)} turnos; se requieren al menos {minimum_turns}."
+        )
     if len(set(speakers)) != 2:
         problems.append("El guion debe contener a ambos presentadores.")
     streak = 1
