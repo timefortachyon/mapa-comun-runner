@@ -36,10 +36,10 @@ jobs:
     outputs:
       gemma_size: ${{ steps.model.outputs.size }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: "3.12"
 
@@ -51,7 +51,7 @@ jobs:
           pip install "huggingface_hub>=0.30" hf_xet
 
       - name: Cache llama.cpp CPU build and Gemma weights
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: |
             .cache/llama.cpp
@@ -136,10 +136,10 @@ jobs:
       GEMMA_MODEL_NAME: gemma-4-${{ needs.prepare.outputs.gemma_size }}-it
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: "3.12"
 
@@ -149,7 +149,7 @@ jobs:
           pip install "trafilatura==2.3.1" googlenewsdecoder "huggingface_hub>=0.30" hf_xet
 
       - name: Restore the warmed Gemma and llama.cpp cache
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: |
             .cache/llama.cpp
@@ -263,10 +263,10 @@ jobs:
     if: ${{ always() && needs.prepare.result == 'success' && needs.generate.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: "3.12"
 
@@ -301,3 +301,4 @@ jobs:
             generated-episodes.json
           if-no-files-found: error
           retention-days: 7
+

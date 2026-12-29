@@ -44,10 +44,10 @@ jobs:
       LLAMA_SERVER_URL: http://127.0.0.1:8080
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: "3.12"
 
@@ -59,7 +59,7 @@ jobs:
           pip install "trafilatura==2.3.1" googlenewsdecoder "huggingface_hub>=0.30" hf_xet
 
       - name: Restore or build the CPU llama.cpp server and Gemma cache
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: |
             .cache/llama.cpp
@@ -218,3 +218,4 @@ jobs:
             country-output/episodes-${{ inputs.country }}.json
           if-no-files-found: error
           retention-days: 7
+

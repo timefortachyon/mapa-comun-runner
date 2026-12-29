@@ -221,8 +221,14 @@ def call_gemma(prompt: str, max_tokens: int, server_url: str) -> dict:
             message = choices[0].get("message", {})
             text = message.get("content", "")
             finish_reason = choices[0].get("finish_reason")
+            if finish_reason == "length":
+                raise RuntimeError(
+                    f"Gemma reached the {max_tokens}-token output limit "
+                    f"(content_chars={len(text or '')}, "
+                    f"reasoning_chars={len(message.get('reasoning_content') or '')})."
+                )
             if not text:
-                reasoning = message.get("reasoning_content", "")
+                reasoning = message.get("reasoning_content") or ""
                 raise RuntimeError(
                     "Gemma returned empty content "
                     f"(finish_reason={finish_reason}, reasoning_chars={len(reasoning)})."
@@ -455,4 +461,5 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
 
