@@ -27,7 +27,7 @@ document.querySelector('a[href="#fuentes"]').onclick=()=>$('#fuentes').open=true
 (async()=>{try{
 let r=await fetch(base+'/episodes',{signal:AbortSignal.timeout(15000)});
 if(!r.ok)throw Error('feed');
-let all=(await r.json()).episodes.filter(e=>/^[a-zA-Z0-9_-]+$/.test(e.id)&&e.script&&/^\\d{4}-\\d{2}-\\d{2}$/.test(e.date));
+let all=(await r.json()).episodes.filter(e=>/^[a-zA-Z0-9_-]+$/.test(e.id)&&e.script&&/^\d{4}-\d{2}-\d{2}$/.test(e.date));
 all.sort((a,b)=>b.date.localeCompare(a.date));
 let latest=all.find(e=>Date.now()-Date.parse(e.date+'T12:00:00Z')<8*86400000);
 if(!latest)throw Error('no recent');
