@@ -1,0 +1,36 @@
+<!doctype html><html lang="es-MX"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Mapa Común — México en audio</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;background:#f7f5ee;color:#122f2b;font:16px/1.5 system-ui}main,header,footer{width:min(1120px,90%);margin:auto}header,nav,.row{display:flex;align-items:center;justify-content:space-between;gap:14px}header{padding:24px 0;font-weight:800;letter-spacing:-.04em;font-size:23px}nav{font:600 14px system-ui;letter-spacing:0}a{color:inherit;text-underline-offset:4px}article{border-radius:22px;overflow:hidden;background:#103935;color:#fff9eb;position:relative;padding:clamp(24px,5vw,64px)}#wave{width:46%;position:absolute;right:0;top:0;height:100%}section{position:relative;width:56%}h1,h2{font:normal clamp(42px,6.5vw,86px)/1 Georgia;letter-spacing:-.055em;margin:22px 0}h2{font-size:38px}small{font:bold 12px monospace;text-transform:uppercase;letter-spacing:.13em}article small,article b{color:#fcac79}audio{width:100%;display:block;margin-top:22px}button,input{font:inherit;color:inherit;border:1px solid #b2bbb3;padding:11px 16px;background:transparent;border-radius:22px;max-width:100%}button{cursor:pointer}button:hover,button[aria-current=true]{background:#dce8d9}summary{cursor:pointer;padding:15px 0;font-weight:600}details{border-bottom:1px solid #c7cdc5}#script{white-space:pre-line;max-width:74ch;line-height:1.8}li{margin-bottom:12px}.row{margin-top:28px;flex-wrap:wrap}#list{display:grid;grid-template-columns:repeat(2,1fr);gap:12px;margin:16px 0}#list button{text-align:left;border-radius:12px;padding:20px}strong{display:block;font:26px Georgia;margin:6px 0}footer{padding:25px 0 50px;font-size:14px}#status{font-size:14px} @media(max-width:730px){#list{grid-template-columns:1fr}section{width:100%}#wave{width:100%;height:90px;opacity:.52;top:auto;bottom:0}article{padding-bottom:85px}header{font-size:19px}nav{font-size:13px}.row{gap:0}input{width:100%}h2{font-size:32px}}
+</style>
+<header><span>◉ Mapa Común</span><nav><a href="#archivo">Episodios</a><a href="#fuentes">Fuentes</a></nav></header>
+<main><article id="inicio"><svg id="wave" viewBox="0 0 500 440" preserveAspectRatio="none" aria-hidden="true"></svg><section><small>México &nbsp; / &nbsp; Marina y Diego</small><h1>El Resumen</h1><b id="date"></b><p id="desc">Cargando episodios…</p><audio controls preload="metadata" hidden></audio><div id="status" role="status"></div></section></article>
+<details id="fuentes"><summary>Fuentes de este episodio</summary><ol></ol></details>
+<details id="trans"><summary>Leer la transcripción</summary><p id="script"></p></details>
+<div class="row" id="archivo"><h2>Todos los episodios</h2><input type="search" placeholder="Buscar un tema o fecha" aria-label="Buscar episodios"></div><div id="list"></div></main>
+<footer>Las voces y los guiones se generan con inteligencia artificial. Consulta las fuentes originales para verificar los datos.</footer>
+<script>
+const $=s=>document.querySelector(s),base='https://mexico-weekly.projectachyon.workers.dev',player=$('audio');
+for(let i=0;i<90;i++){let x=5+i*5.6,y=219+48*Math.sin(i*.103),h=(9+144*Math.sin(i*.054)**2)*(.35+.65*Math.cos(i*3.65)**2);$('#wave').insertAdjacentHTML('beforeend','<path stroke="'+(i%5?'#ffa777':'#f5deac')+'" stroke-width="3" stroke-linecap="round" d="M'+x+' '+(y-h)+'v'+2*h+'"/>')}
+let data=[],chosen;
+const title=e=>e.title.replace(/\s*·\s*\d{4}-\d\d-\d\d$/,'');
+const date=e=>new Date(e.date+'T12:00:00Z').toLocaleDateString('es-MX',{dateStyle:'long',timeZone:'UTC'});
+function select(e){
+chosen=e; $('h1').textContent=title(e);$('#date').textContent=date(e);$('#desc').textContent=e.description;$('#script').textContent=e.script;
+$('ol').replaceChildren();for(const s of e.sources||[]){if(!/^https?:\/\//.test(s.url))continue;let a=document.createElement('a'),li=document.createElement('li');a.href=s.url;a.rel='noopener noreferrer';a.target='_blank';a.textContent=s.source+' · '+s.title;li.append(a);$('ol').append(li)}
+$('#fuentes').hidden=!$('ol').children.length;$('#trans').open=false;
+player.style.display='none';$('#status').textContent='Comprobando audio…';
+player.onloadedmetadata=()=>{player.hidden=false;player.style.display='block';$('#status').textContent=''};
+player.onerror=()=>{$('#status').textContent='Audio no disponible. Puedes leer la transcripción.'};
+player.src=base+'/audio/'+encodeURIComponent(e.id)+'.mp3';render()
+}
+function render(){
+let list=$('#list');list.replaceChildren();let query=$('input').value.toLowerCase().trim();
+for(let e of data){if(![e.title,e.date,date(e),e.script].join(' ').toLowerCase().includes(query))continue;
+let b=document.createElement('button');b.innerHTML='<small></small><strong></strong><span></span>';b.querySelector('small').textContent=date(e);b.querySelector('strong').textContent=title(e);b.querySelector('span').textContent=e.sources?.[0]?.title||e.description;b.setAttribute('aria-current',e===chosen);b.onclick=()=>{if(e!==chosen)select(e);history.replaceState(null,'','?ep='+encodeURIComponent(e.id));window.scrollTo(0,0)};list.append(b)}
+if(!list.children.length)list.textContent='No hay resultados para esta búsqueda.'}
+$('input').oninput=render;document.querySelector('a[href="#fuentes"]').onclick=()=>$('#fuentes').open=true;
+(async()=>{for(let url of [base+'/episodes','episodes.json'])try{
+let r=await fetch(url,{signal:AbortSignal.timeout(10000)});data=(await r.json()).episodes.filter(e=>/^[a-zA-Z0-9_-]+$/.test(e.id)&&e.script);
+if(data.length){select(data.find(e=>e.id===new URLSearchParams(location.search).get('ep'))||data[0]);return}
+}catch{}$('#desc').textContent='No se pudieron cargar los episodios. Vuelve a intentarlo en unos minutos.'})()
+</script></html>
