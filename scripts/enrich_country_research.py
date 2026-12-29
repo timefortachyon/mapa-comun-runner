@@ -101,6 +101,49 @@ def fetch_article(item: dict) -> dict | None:
         return None
 
 
+# Publisher links avoid depending on Google News redirect resolution.
+FEEDS = {
+    "MX": ["aristeguinoticias.com/feed/", "www.jornada.com.mx/rss/edicion.xml",
+           "www.sinembargo.mx/feed", "www.elfinanciero.com.mx/arc/outboundfeeds/rss/",
+           "elpais.com/rss/elpais/mexico.xml", "www.eleconomista.com.mx/rss/ultimas-noticias",
+           "www.informador.mx/rss/mexico.xml", "www.sdpnoticias.com/arc/outboundfeeds/rss/",
+           "www.animalpolitico.com/feed", "lopezdoriga.com/feed/", "www.proceso.com.mx/rss/feed.html?r=1"],
+    "CO": ["www.elespectador.com/arc/outboundfeeds/rss/", "www.eltiempo.com/rss/colombia.xml", "www.lasillavacia.com/feed/", "www.pulzo.com/rss"],
+    "AR": ["www.lanacion.com.ar/arc/outboundfeeds/rss/", "www.clarin.com/rss/politica/", "www.pagina12.com.ar/rss/portada", "www.ambito.com/rss/pages/politica.xml"],
+    "BR": ["g1.globo.com/rss/g1/", "agenciabrasil.ebc.com.br/rss/ultimasnoticias/feed.xml", "www.cnnbrasil.com.br/feed/", "www.poder360.com.br/feed/"],
+    "CL": ["www.biobiochile.cl/lista/categorias/nacional/feed", "www.latercera.com/arc/outboundfeeds/rss/", "www.elmostrador.cl/feed/", "www.adnradio.cl/arc/outboundfeeds/rss/"],
+    "PE": ["elcomercio.pe/arc/outboundfeeds/rss/", "gestion.pe/arc/outboundfeeds/rss/", "peru21.pe/arc/outboundfeeds/rss/", "rpp.pe/feed"]
+}
+
+
+def direct_feed(feed, code, name):
+    from email.utils import parsedate_to_datetime
+    from xml.etree import ElementTree as ET
+    host = feed.split("/")[0].removeprefix("www.")
+    rows = []
+    try:
+        with urlopen(Request("https://" + feed, headers=HEADERS), timeout=10) as response:
+            root = ET.fromstring(response.read(2500000))
+        for item in root.findall("./channel/item"):
+            url = (item.findtext("link") or "").strip()
+            domain = (urlparse(url).hostname or "").lower()
+            if not url.startswith("https://") or not (domain == host or domain.endswith("." + host)):
+                continue
+            try:
+                date = parsedate_to_datetime(item.findtext("pubDate") or "").astimezone(timezone.utc)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if not 0 <= (datetime.now(timezone.utc) - date).total_seconds() <= 7*86400:
+                continue
+            title = (item.findtext("title") or "").strip()
+            if title:
+                rows.append(dict(countryCode=code, countryName=name, title=title, source=host,
+                                 published=date.isoformat(), url=url, language="pt" if code=="BR" else "es"))
+    except Exception as error:
+        print(f"{host}: feed unavailable ({type(error).__name__})")
+    return sorted(rows, key=lambda x: x["published"], reverse=True)[:4]
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--country", help="Extract only one country code, e.g. MX.")
@@ -123,7 +166,12 @@ def main() -> None:
         unique_domains: set[str] = set()
         country_accepted: list[dict] = []
 
-        with ThreadPoolExecutor(max_workers=4) as pool:
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            groups = list(pool.map(lambda feed: direct_feed(feed, code, country_name), FEEDS[code]))
+        direct = [group[i] for i in range(4) for group in groups if len(group)>i]
+        print(f"{code}: {len(direct)} direct publisher leads across {sum(bool(g) for g in groups)} feeds")
+        candidates = direct + candidates
+        with ThreadPoolExecutor(max_workers=5) as pool:
             futures = [pool.submit(fetch_article, item) for item in candidates]
             for future in as_completed(futures):
                 result = future.result()
@@ -165,3 +213,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
