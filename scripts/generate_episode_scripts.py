@@ -395,7 +395,7 @@ def main() -> None:
         prompt = prompt_for(slot, sources)
         max_tokens = 12_000 if slot["type"] == "deep" else 5_000
         try:
-            for attempt in range(2):
+            for attempt in range(3):
                 result = (draft_deep(slot, sources, args.server_url) if slot["type"] == "deep"
                           else call_gemma(prompt, max_tokens, args.server_url))
                 problems = validate_script(slot, result, sources)
@@ -404,7 +404,12 @@ def main() -> None:
                     problems.append(f"Se requieren al menos {minimum} identificadores de fuentes.")
                 if not problems or slot["type"] == "deep" or result.get("editorial_status") == "hold":
                     break
-                prompt = repair_prompt(slot, prompt, result, problems)
+                prompt = repair_prompt(slot, prompt_for(slot, sources), result, problems)
+                if slot["type"] == "brief" and len(words(result.get("script") or "")) < 850:
+                    prompt += ("\nEl guion anterior quedó demasiado corto. Escribe entre "
+                               "950 y 1100 palabras de diálogo, ampliando únicamente "
+                               "con hechos de las fuentes. Comprueba la longitud antes "
+                               "de responder; si falta evidencia devuelve hold.")
         except (RuntimeError, ValueError) as error:
             problems = [str(error)]
         if problems:
