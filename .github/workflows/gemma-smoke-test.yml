@@ -180,6 +180,8 @@ jobs:
           echo "Gemma server ready on $(nproc) CPU thread(s)."
 
       - name: Generate the single-country Resumen draft
+        env:
+          GEMMA_DIAGNOSTICS_PATH: country-output/generation-diagnostics.jsonl
         run: |
           mkdir -p country-output
           python scripts/generate_episode_scripts.py \
@@ -218,4 +220,13 @@ jobs:
             country-output/episodes-${{ inputs.country }}.json
           if-no-files-found: error
           retention-days: 7
+
+      - name: Save failed generation diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mexico-generation-diagnostics-${{ inputs.country }}
+          path: country-output/generation-diagnostics.jsonl
+          if-no-files-found: ignore
+          retention-days: 3
 
