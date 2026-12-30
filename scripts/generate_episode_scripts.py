@@ -338,7 +338,7 @@ def draft_brief_sections(slot, sources, server):
             part = call_gemma(request, 2500, server)
             if part.get("editorial_status") == "hold":
                 return part
-            problems = validate_script(slot, part, sources, limits=(285, 400, 6))
+            problems = validate_script(slot, part, sources, limits=(285, 500, 6))
             if f"S{index + 1}" not in (part.get("story_ids") or []):
                 problems.append(f"Se requiere la fuente S{index + 1}.")
             if not problems:
