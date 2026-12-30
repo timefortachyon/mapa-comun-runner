@@ -25,3 +25,15 @@ class BriefSectionsTests(unittest.TestCase):
         slot = {"type": "brief", "countryCode": "MX", "countryName": "México", "date": "2026-12-30", "researchLanguage": "es"}
         with patch.object(g, "call_gemma", return_value={"editorial_status": "hold"}):
             self.assertEqual(g.draft_brief_sections(slot, [{"url": "https://x"}] * 3, "http://localhost")["editorial_status"], "hold")
+
+    def test_previous_dialogue_is_not_given_as_a_copyable_example(self):
+        slot = {"type": "brief", "countryCode": "MX", "countryName": "México", "date": "2026-12-30", "researchLanguage": "es"}
+        sources = [{"url": f"https://p{i}.example", "articleText": "Evidence"} for i in range(1, 4)]
+        prompts = []
+        def generate(prompt, *args):
+            prompts.append(prompt)
+            return section(len(prompts))
+        with patch.object(g, "call_gemma", side_effect=generate):
+            g.draft_brief_sections(slot, sources, "http://localhost")
+        self.assertNotIn('word1_7_36', prompts[1])
+        self.assertIn('Temas ya tratados', prompts[1])
