@@ -104,9 +104,10 @@ def fetch_article(item: dict) -> dict | None:
 # Publisher links avoid depending on Google News redirect resolution.
 FEEDS = {
     "MX": ["aristeguinoticias.com/feed/", "www.jornada.com.mx/rss/edicion.xml",
-           "www.sinembargo.mx/feed", "www.elfinanciero.com.mx/arc/outboundfeeds/rss/",
+           "www.sinembargo.mx/feed", "www.elfinanciero.com.mx/arc/outboundfeeds/rss/?outputType=xml",
            "elpais.com/rss/elpais/mexico.xml", "www.eleconomista.com.mx/rss/ultimas-noticias",
-           "www.informador.mx/rss/mexico.xml", "www.sdpnoticias.com/arc/outboundfeeds/rss/",
+           "www.informador.mx/rss/ultimas-noticias.xml", "www.24-horas.mx/feed/",
+           "vanguardia.com.mx/rss.xml", "www.yucatan.com.mx/feed", "www.sdpnoticias.com/arc/outboundfeeds/rss/",
            "www.animalpolitico.com/feed", "lopezdoriga.com/feed/", "www.proceso.com.mx/rss/feed.html?r=1"],
     "CO": ["www.elespectador.com/arc/outboundfeeds/rss/", "www.eltiempo.com/rss/colombia.xml", "www.lasillavacia.com/feed/", "www.pulzo.com/rss"],
     "AR": ["www.lanacion.com.ar/arc/outboundfeeds/rss/", "www.clarin.com/rss/politica/", "www.pagina12.com.ar/rss/portada", "www.ambito.com/rss/pages/politica.xml"],
@@ -213,4 +214,5 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
 
